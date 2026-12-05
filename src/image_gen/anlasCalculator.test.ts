@@ -12,22 +12,9 @@ Deno.test("isFreeGeneration - should return true for free generation settings", 
     height: 1024,
     steps: 28,
     n_samples: 1,
-    characterRef: false,
   };
 
   assertEquals(isFreeGeneration(freeGenSettings), true);
-});
-
-Deno.test("isFreeGeneration - should return false when character reference is used", () => {
-  const settings = {
-    width: 1024,
-    height: 1024,
-    steps: 28,
-    n_samples: 1,
-    characterRef: true,
-  };
-
-  assertEquals(isFreeGeneration(settings), false);
 });
 
 Deno.test("isFreeGeneration - should return false when resolution exceeds 1024x1024", () => {
@@ -36,7 +23,6 @@ Deno.test("isFreeGeneration - should return false when resolution exceeds 1024x1
     height: 1024,
     steps: 28,
     n_samples: 1,
-    characterRef: false,
   };
 
   assertEquals(isFreeGeneration(settings), false);
@@ -48,7 +34,6 @@ Deno.test("isFreeGeneration - should return false when steps exceed 28", () => {
     height: 1024,
     steps: 50,
     n_samples: 1,
-    characterRef: false,
   };
 
   assertEquals(isFreeGeneration(settings), false);
@@ -60,7 +45,6 @@ Deno.test("calculateAnlasCost - free generation for Opus tier", () => {
     height: 1024,
     steps: 28,
     n_samples: 1,
-    characterRef: false,
   };
 
   const cost = calculateAnlasCost(
@@ -246,4 +230,90 @@ Deno.test("calculateAnlasCost - minimum cost is always 2", () => {
   );
 
   assertEquals(cost, 2);
+});
+
+Deno.test("calculateAnlasCost - V5 Full 832x1216", () => {
+  const settings = { width: 832, height: 1216, steps: 23, n_samples: 1 };
+
+  assertEquals(
+    calculateAnlasCost(settings, NovelAIDiffusionModels.NAIDiffusionV5Full),
+    26,
+  );
+});
+
+Deno.test("calculateAnlasCost - V5 Full Medium ignores steps", () => {
+  const settings = { width: 832, height: 1216, steps: 50, n_samples: 1 };
+
+  assertEquals(
+    calculateAnlasCost(
+      settings,
+      NovelAIDiffusionModels.NAIDiffusionV5FullMedium,
+    ),
+    15,
+  );
+});
+
+Deno.test("calculateAnlasCost - Precise Reference is charged for the free sample too", () => {
+  const settings = {
+    width: 832,
+    height: 1216,
+    steps: 23,
+    n_samples: 1,
+    characterReferences: 2,
+  };
+
+  assertEquals(
+    calculateAnlasCost(
+      settings,
+      NovelAIDiffusionModels.NAIDiffusionV5Full,
+      true,
+    ),
+    10,
+  );
+  assertEquals(
+    calculateAnlasCost(
+      settings,
+      NovelAIDiffusionModels.NAIDiffusionV5Full,
+      false,
+    ),
+    36,
+  );
+});
+
+Deno.test("calculateAnlasCost - Precise Reference is not charged on inpainting models", () => {
+  const settings = {
+    width: 832,
+    height: 1216,
+    steps: 23,
+    n_samples: 1,
+    mask: true,
+    characterReferences: 1,
+  };
+
+  assertEquals(
+    calculateAnlasCost(
+      settings,
+      NovelAIDiffusionModels.NAIDiffusionV5FullInpainting,
+    ),
+    26,
+  );
+});
+
+Deno.test("calculateAnlasCost - Vibe Transfer beyond 4 images costs 2 each", () => {
+  const settings = {
+    width: 832,
+    height: 1216,
+    steps: 23,
+    n_samples: 1,
+    vibeTransfers: 6,
+  };
+
+  assertEquals(
+    calculateAnlasCost(
+      settings,
+      NovelAIDiffusionModels.NAIDiffusionV4_5Full,
+      true,
+    ),
+    4,
+  );
 });

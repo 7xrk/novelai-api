@@ -4,6 +4,21 @@
  */
 
 import type { NovelAIDiffusionModels } from "../high_level/consts.ts";
+import {
+  isCharacterReferenceAvailable,
+  isEncodedVibeTransferRequired,
+  isMediumEffortModel,
+  isV5Model,
+} from "../high_level/generateImage.ts";
+
+/** Charged per Precise Reference image for every generated image, including the free one */
+const PRECISE_REFERENCE_PRICE = 5;
+/** Vibe Transfer images up to this count on encoded-vibe models are free */
+const FREE_VIBE_TRANSFERS = 4;
+const EXTRA_VIBE_TRANSFER_PRICE = 2;
+/** Medium effort is priced as high effort at this step count, whatever the steps */
+const MEDIUM_EFFORT_PRICE_STEPS = 23;
+const MEDIUM_EFFORT_PRICE_DIVISOR = 1.75;
 
 export interface ImageGenSettings {
   width: number;
@@ -16,7 +31,8 @@ export interface ImageGenSettings {
   strength?: number; // for img2img
   mask?: boolean; // for inpainting
   image?: boolean; // for img2img
-  characterRef?: boolean; // character reference
+  characterReferences?: number; // number of Precise Reference images
+  vibeTransfers?: number; // number of Vibe Transfer images
   inpaintImg2ImgStrength?: number;
 }
 
@@ -30,12 +46,7 @@ function isV4Model(model: NovelAIDiffusionModels): boolean {
     model === "nai-diffusion-4-5-curated-inpainting" ||
     model === "nai-diffusion-4-5-full" ||
     model === "nai-diffusion-4-5-full-inpainting" ||
-    // V5 cost formula is not confirmed, assumed same as V4
-    model === "nai-diffusion-5-curated" ||
-    model === "nai-diffusion-5-full" ||
-    model === "nai-diffusion-5-full-inpainting" ||
-    model === "nai-diffusion-5-full-medium" ||
-    model === "nai-diffusion-5-full-medium-inpainting"
+    isV5Model(model)
   );
 }
 
@@ -50,16 +61,11 @@ function isV3Model(model: NovelAIDiffusionModels): boolean {
 
 /**
  * Check if generation qualifies for free tier (Opus tier 3+)
- * - No character reference
  * - Resolution <= 1024x1024
  * - Steps <= 28
  */
 export function isFreeGeneration(settings: ImageGenSettings): boolean {
-  return (
-    !settings.characterRef &&
-    settings.width * settings.height <= 1048576 &&
-    settings.steps <= 28
-  );
+  return settings.width * settings.height <= 1048576 && settings.steps <= 28;
 }
 
 /**
@@ -136,8 +142,13 @@ export function calculateAnlasCost(
   // Calculate base cost based on model
   let baseCost = 0;
 
-  if (isV4Model(model)) {
-    // V4/V4.5 models don't support SMEA
+  if (isMediumEffortModel(model)) {
+    // Not rounded until the final cost, as novelai.net does
+    baseCost = (2951823174884865e-21 * width * height +
+      5753298233447344e-22 * width * height * MEDIUM_EFFORT_PRICE_STEPS) /
+      MEDIUM_EFFORT_PRICE_DIVISOR;
+  } else if (isV4Model(model)) {
+    // V4/V4.5/V5 models don't support SMEA
     baseCost = calculateSDXLV4Cost(width, height, steps, false, false);
   } else if (isV3Model(model)) {
     // V3 models use SDXL calculation
@@ -159,11 +170,26 @@ export function calculateAnlasCost(
     baseCost = calculateSDXLV4Cost(width, height, steps, sm, sm_dyn);
   }
 
+  if (isV5Model(model)) {
+    baseCost *= 1.5;
+  }
+
   // Apply strength multiplier and minimum cost
   const costPerSample = Math.max(Math.ceil(baseCost * strength), 2);
 
-  // Total cost
-  const totalCost = costPerSample * samples;
+  // References are not sent with inpainting models, and Vibe Transfer is not sent with references
+  const characterReferences = isCharacterReferenceAvailable(model)
+    ? settings.characterReferences ?? 0
+    : 0;
+  const chargedVibes = isEncodedVibeTransferRequired(model) &&
+      !settings.mask && characterReferences === 0
+    ? Math.max(0, (settings.vibeTransfers ?? 0) - FREE_VIBE_TRANSFERS)
+    : 0;
+  const surcharge = PRECISE_REFERENCE_PRICE * characterReferences +
+    EXTRA_VIBE_TRANSFER_PRICE * chargedVibes;
+
+  // Total cost. The surcharge applies to the free sample too
+  const totalCost = costPerSample * samples + surcharge * n_samples;
 
   // Check if cost exceeds maximum (value from g.dZ, not extracted)
   // If exceeded, returns -3

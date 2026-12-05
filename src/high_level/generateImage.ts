@@ -7,6 +7,7 @@ import type { INovelAISession } from "../libs/session.ts";
 import {
   adjustResolution,
   convertToPng,
+  cropToV5ReferenceBucket,
   loadImageAsImageData,
   nearest64,
   randomInt,
@@ -111,17 +112,27 @@ type V4VibeTransferInput = {
   strength?: number;
 };
 
-type V4_5PreciseReferenceInput = {
+type PreciseReferenceInput = {
   image: Blob | Uint8Array;
-  /** 0 to 1 @default 1 */
+  /** 0 to 1 on V4.5, 0 to 5 on V5 @default 1 */
   strength?: number;
-  /** 0 to 1 @default 1 */
+  /** V4.5 only. 0 to 1 @default 1 */
   fidelity?: number;
-  /** @default { character: true, style: true } */
-  mode: {
-    character: boolean;
-    style: boolean;
-  };
+  /**
+   * `{ outfit: true }` copies only the outfit of the reference image. V5 only.
+   * @default { character: true, style: true }
+   */
+  mode:
+    | {
+      character: boolean;
+      style: boolean;
+    }
+    | { outfit: true };
+  /**
+   * V5 only. Keeps the outfit of the reference image for character references.
+   * @default true for character & style, false for character
+   */
+  preferSameOutfit?: boolean;
 };
 
 export type GenerateImageArgs = {
@@ -163,7 +174,7 @@ export type GenerateImageArgs = {
     | boolean;
   img2img?: Img2ImgImage;
   viveTransfer?: (V3VibeTransferInput | V4VibeTransferInput)[];
-  preciseReferences?: V4_5PreciseReferenceInput[];
+  preciseReferences?: PreciseReferenceInput[];
   inpainting?: {
     /** any image type blob, white is inpainting */
     mask: Blob | Uint8Array;
@@ -408,7 +419,12 @@ async function checkAndNormalizeParams({
   let { width, height } = size;
 
   if (effort === "medium") {
-    if (model === NovelAIDiffusionModels.NAIDiffusionV5Full) {
+    if (preciseReferences?.length && !inpainting) {
+      // Medium effort models do not accept Precise Reference, so novelai.net generates at high effort
+      console.info(
+        `effort "medium" is not available with Precise Reference. Generating at high effort.`,
+      );
+    } else if (model === NovelAIDiffusionModels.NAIDiffusionV5Full) {
       model = NovelAIDiffusionModels.NAIDiffusionV5FullMedium;
     } else {
       console.info(
@@ -556,6 +572,11 @@ async function checkAndNormalizeParams({
 
   if (preciseReferences?.length) {
     for (const ref of preciseReferences) {
+      if (isV5Model(model)) {
+        ref.image = await cropToV5ReferenceBucket(ref.image);
+        continue;
+      }
+
       const png = await convertToPng(ref.image);
 
       if (png.imageSize.width > 1536 || png.imageSize.height > 1536) {
@@ -763,10 +784,12 @@ async function getGenerateImageParams(params: GenerateImageArgs) {
         ),
       );
 
+      const isV5 = isV5Model(params.model!);
+
       params.preciseReferences.forEach((v, i) => {
         body.parameters.director_reference_descriptions.push({
           caption: {
-            base_caption: getPreciseReferenceModeString(v.mode),
+            base_caption: getPreciseReferenceDescription(v, isV5),
             char_captions: [],
           },
           legacy_uc: false,
@@ -776,8 +799,9 @@ async function getGenerateImageParams(params: GenerateImageArgs) {
         body.parameters.director_reference_strength_values.push(
           v.strength ?? 1,
         );
+        // V5 has no Fidelity, and novelai.net always sends 0
         body.parameters.director_reference_secondary_strength_values.push(
-          v.fidelity ?? 1,
+          isV5 ? 0 : v.fidelity ?? 1,
         );
       });
     }
@@ -905,7 +929,7 @@ export function isV5Model(model: NovelAIDiffusionModels): boolean {
   );
 }
 
-function isMediumEffortModel(model: NovelAIDiffusionModels): boolean {
+export function isMediumEffortModel(model: NovelAIDiffusionModels): boolean {
   return (
     model === NovelAIDiffusionModels.NAIDiffusionV5FullMedium ||
     model === NovelAIDiffusionModels.NAIDiffusionV5FullMediumInpainting
@@ -925,10 +949,14 @@ function isSmeaAvailableModel(model: NovelAIDiffusionModels): boolean {
   return !isV4XModel(model);
 }
 
-function isCharacterReferenceAvailable(model: NovelAIDiffusionModels): boolean {
+export function isCharacterReferenceAvailable(
+  model: NovelAIDiffusionModels,
+): boolean {
   return (
     model === NovelAIDiffusionModels.NAIDiffusionV4_5Curated ||
-    model === NovelAIDiffusionModels.NAIDiffusionV4_5Full
+    model === NovelAIDiffusionModels.NAIDiffusionV4_5Full ||
+    model === NovelAIDiffusionModels.NAIDiffusionV5Curated ||
+    model === NovelAIDiffusionModels.NAIDiffusionV5Full
   );
 }
 
@@ -955,7 +983,9 @@ function isImageVibeTransferRequired(model: NovelAIDiffusionModels): boolean {
   );
 }
 
-function isEncodedVibeTransferRequired(model: NovelAIDiffusionModels): boolean {
+export function isEncodedVibeTransferRequired(
+  model: NovelAIDiffusionModels,
+): boolean {
   return (
     model === NovelAIDiffusionModels.NAIDiffusionV4CuratedPreview ||
     model === NovelAIDiffusionModels.NAIDiffusionV4Full ||
@@ -971,16 +1001,28 @@ function isCharacterPromptsAvailable(model: NovelAIDiffusionModels): boolean {
   return isV4XModel(model);
 }
 
-function getPreciseReferenceModeString(mode: {
-  character: boolean;
-  style: boolean;
-}) {
+/** Builds the `base_caption` that tells the model what to take from a reference image */
+function getPreciseReferenceDescription(
+  { mode, preferSameOutfit }: PreciseReferenceInput,
+  isV5: boolean,
+) {
+  if ("outfit" in mode) {
+    if (!isV5) {
+      throw new Error("Outfit reference is only available for V5 models");
+    }
+    return "costume";
+  }
+
   if (mode.style && mode.character) {
-    return "character&style";
+    if (!isV5) return "character&style";
+    return preferSameOutfit ?? true
+      ? "character&style"
+      : "character&style_anyoutfit";
   } else if (mode.style && !mode.character) {
     return "style";
   } else if (!mode.style && mode.character) {
-    return "character";
+    if (!isV5) return "character";
+    return preferSameOutfit ?? false ? "character_mainoutfit" : "character";
   } else {
     throw new Error("At least one of character or style must be true");
   }

@@ -120,6 +120,54 @@ export function adjustResolution(
   return [Math.round(newWidth), Math.round(newHeight)];
 }
 
+/**
+ * Sizes a V5 Precise Reference image is cropped to: for every height from 4096 down to 1024,
+ * the widest multiple of 64 within one megapixel, then the same sizes turned on their side.
+ */
+const V5_REFERENCE_BUCKETS: readonly Size[] = (() => {
+  const portrait: Size[] = [];
+  for (let height = 4096; height >= 1024; height -= 64) {
+    portrait.push({ width: Math.floor(1048576 / (height * 64)) * 64, height });
+  }
+  const landscape = portrait.slice(0, -1).reverse().map((v) => ({
+    width: v.height,
+    height: v.width,
+  }));
+  return [...portrait, ...landscape];
+})();
+
+/**
+ * Crops a V5 Precise Reference image to the bucket closest to its aspect ratio,
+ * as novelai.net does: scale to cover the bucket, then crop the centre.
+ */
+export async function cropToV5ReferenceBucket(image: Blob | Uint8Array) {
+  const img = await loadImage(image);
+  const logAspect = Math.log(img.width / img.height);
+  const bucket = V5_REFERENCE_BUCKETS.reduce((best, v) =>
+    Math.abs(logAspect - Math.log(v.width / v.height)) <
+        Math.abs(logAspect - Math.log(best.width / best.height))
+      ? v
+      : best
+  );
+
+  const scale = Math.max(bucket.width / img.width, bucket.height / img.height);
+  const drawWidth = Math.max(Math.round(img.width * scale), bucket.width);
+  const drawHeight = Math.max(Math.round(img.height * scale), bucket.height);
+
+  const c = createCanvas(bucket.width, bucket.height);
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(
+    img,
+    -Math.floor((drawWidth - bucket.width) / 2),
+    -Math.floor((drawHeight - bucket.height) / 2),
+    drawWidth,
+    drawHeight,
+  );
+
+  return new Uint8Array(c.toBuffer("image/png"));
+}
+
 /** for resolution value */
 export function nearest64(n: number) {
   return Math.floor(n / 64) * 64;
