@@ -33,6 +33,7 @@ import {
 import { binarizeImage } from "./utils.ts";
 import { loadImage } from "./utils.ts";
 import { Canvas } from "@napi-rs/canvas";
+import { calculateAnlasCost } from "../image_gen/anlasCalculator.ts";
 
 export type GenerateImageResponse = {
   params: Record<string, string | object>;
@@ -158,6 +159,10 @@ export type GenerateImageArgs = {
   steps?: number;
   size?: Size;
   nSamples?: number;
+  /**
+   * Shrinks the size, steps and Vibe Transfer to the Opus free tier,
+   * and throws if the generation still costs Anlas in Opus
+   */
   limitToFreeInOpus?: boolean;
   sampler?: NovelAIImageSamplers;
   noiseSchedule?: NovelAINoiseSchedulers;
@@ -633,6 +638,34 @@ async function checkAndNormalizeParams({
     );
 
     viveTransfer = undefined;
+  }
+
+  if (limitToFreeInOpus) {
+    const cost = calculateAnlasCost(
+      {
+        width,
+        height,
+        steps,
+        n_samples: nSamples ?? 1,
+        sampler,
+        sm: isSmeaAvailableModel(model) && !!smea,
+        sm_dyn: typeof smea === "object" && !!smea.dyn,
+        image: !!img2img,
+        strength: img2img?.strength,
+        mask: !!inpainting,
+        inpaintImg2ImgStrength: inpainting?.strength,
+        characterReferences: preciseReferences?.length,
+        vibeTransfers: viveTransfer?.length,
+      },
+      model,
+      true,
+    );
+
+    if (cost > 0) {
+      throw new Error(
+        `This generation costs ${cost} Anlas even in Opus, which limitToFreeInOpus does not allow`,
+      );
+    }
   }
 
   return {
