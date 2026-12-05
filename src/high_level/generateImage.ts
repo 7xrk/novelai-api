@@ -161,9 +161,10 @@ export type GenerateImageArgs = {
   nSamples?: number;
   /**
    * Shrinks the size, steps and Vibe Transfer to the Opus free tier,
-   * and throws if the generation still costs Anlas in Opus
+   * and throws if the generation still costs Anlas in Opus.
+   * `allowPreciseReference` lets Precise Reference images cost Anlas.
    */
-  limitToFreeInOpus?: boolean;
+  limitToFreeInOpus?: boolean | { allowPreciseReference?: boolean };
   sampler?: NovelAIImageSamplers;
   noiseSchedule?: NovelAINoiseSchedulers;
   seed?: number;
@@ -501,7 +502,7 @@ async function checkAndNormalizeParams({
         keepAspect: true,
       }
       : undefined,
-    limitToFreeInOpus,
+    limitToFreeInOpus: !!limitToFreeInOpus,
   });
 
   if (img2img) {
@@ -654,7 +655,10 @@ async function checkAndNormalizeParams({
         strength: img2img?.strength,
         mask: !!inpainting,
         inpaintImg2ImgStrength: inpainting?.strength,
-        characterReferences: preciseReferences?.length,
+        characterReferences: typeof limitToFreeInOpus === "object" &&
+            limitToFreeInOpus.allowPreciseReference
+          ? 0
+          : preciseReferences?.length,
         vibeTransfers: viveTransfer?.length,
       },
       model,
